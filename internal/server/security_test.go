@@ -443,3 +443,23 @@ func TestOriginChecker_SpecificOrigins(t *testing.T) {
 		assert.Equal(t, tt.allowed, oc.Check(req), "Origin: %s", tt.origin)
 	}
 }
+
+// Cloudflare 回源：对端是 Cloudflare 边缘节点，客户端自带的 X-Forwarded-For 值排在前面，
+// Cloudflare 把真实来源追加在最后。
+func TestClientIPResolver_Cloudflare(t *testing.T) {
+	t.Parallel()
+
+	resolver, err := NewClientIPResolver([]string{"173.245.48.0/20", " 162.158.0.0/15", "2606:4700::/32"})
+	require.NoError(t, err)
+
+	req, _ := http.NewRequest(http.MethodGet, "/", http.NoBody)
+	req.RemoteAddr = "162.158.90.12:44321"
+	req.Header.Set("X-Forwarded-For", "10.9.8.7, 203.0.113.50")
+	assert.Equal(t, "203.0.113.50", resolver.Resolve(req))
+
+	// 绕过 Cloudflare 直连源站的请求不能靠伪造头冒充别人
+	direct, _ := http.NewRequest(http.MethodGet, "/", http.NoBody)
+	direct.RemoteAddr = "198.51.100.23:5555"
+	direct.Header.Set("X-Forwarded-For", "203.0.113.50")
+	assert.Equal(t, "198.51.100.23", resolver.Resolve(direct))
+}
