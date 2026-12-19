@@ -1,0 +1,76 @@
+name: Docker
+
+# 镜像只在打 tag 发版时才会真正构建并推送（见 release.yml）。
+# 这里在改动影响镜像时提前构建一遍（不推送），避免 Dockerfile 坏了到发版才发现。
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - Dockerfile
+      - .dockerignore
+      - go.mod
+      - go.sum
+      - config.yaml
+      - douzero/**
+      - .github/workflows/docker.yml
+  push:
+    branches: [main]
+    paths:
+      - Dockerfile
+      - .dockerignore
+      - go.mod
+      - go.sum
+      - config.yaml
+      - douzero/**
+      - .github/workflows/docker.yml
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build images
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4
+
+      - name: Extract Go version
+        id: go_version
+        run: echo "version=$(grep '^go ' go.mod | awk '{print $2}')" >> "$GITHUB_OUTPUT"
+
+      - name: Build server image
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          push: false
+          load: true
+          tags: fight-the-landlord:ci
+          cache-from: type=gha
+          build-args: |
+            VERSION=ci
+            GO_VERSION=${{ steps.go_version.outputs.version }}
+
+      - name: Check the server binary starts
+        # 没有 Redis 时服务会报连接失败并退出；这里只确认 -health 模式能运行并在服务未启动时返回非零
+        run: |
+          if docker run --rm --entrypoint /app/server fight-the-landlord:ci -health; then
+            echo "health check unexpectedly succeeded without a running server" >&2
+            exit 1
+          fi
+
+      - name: Build DouZero image
+        uses: docker/build-push-action@v7
+        with:
+          context: ./douzero
+          push: false
+          cache-from: type=gha

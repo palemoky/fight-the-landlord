@@ -416,39 +416,9 @@ func renderPrompt(m model.Model, game model.GameAccessor, state *gameClient.Game
 
 	switch phase {
 	case model.PhaseBidding:
-		action := "叫地主"
-		if state.IsGrabTurn {
-			action = fmt.Sprintf("抢地主 (当前倍数 ×%d)", state.Multiplier)
-		}
-		if game.BidTurn() == myPlayerID {
-			fmt.Fprintf(&sb, "⏳ %s | 轮到你%s!\n", timerView, action)
-		} else {
-			for _, p := range state.Players {
-				if p.ID == game.BidTurn() {
-					fmt.Fprintf(&sb, "等待 %s %s...\n", p.Name, action)
-					break
-				}
-			}
-		}
+		writeBidPrompt(&sb, game, state, myPlayerID, timerView)
 	case model.PhasePlaying:
-		multInfo := ""
-		if state.Multiplier > 0 {
-			multInfo = fmt.Sprintf(" | 💥×%d", state.Multiplier)
-		}
-		if state.CurrentTurn == myPlayerID {
-			icon := common.FarmerIcon
-			if state.IsLandlord {
-				icon = common.LandlordIcon
-			}
-			fmt.Fprintf(&sb, "⏳ %s | 轮到你出牌! %s%s\n", timerView, icon, multInfo)
-		} else {
-			for _, p := range state.Players {
-				if p.ID == state.CurrentTurn {
-					fmt.Fprintf(&sb, "⏳ %s | 等待 %s 出牌...%s\n", timerView, p.Name, multInfo)
-					break
-				}
-			}
-		}
+		writePlayPrompt(&sb, state, myPlayerID, timerView)
 	}
 
 	// Show input or quick message hint
@@ -516,4 +486,44 @@ func renderQuickMsgMenu(scroll int, inputBuf string) string {
 	}
 
 	return common.BoxStyle.Render(sb.String())
+}
+
+// writeBidPrompt 写入叫/抢地主阶段的回合提示
+func writeBidPrompt(sb *strings.Builder, game model.GameAccessor, state *gameClient.GameState, myPlayerID, timerView string) {
+	action := "叫地主"
+	if state.IsGrabTurn {
+		action = fmt.Sprintf("抢地主 (当前倍数 ×%d)", state.Multiplier)
+	}
+	if game.BidTurn() == myPlayerID {
+		fmt.Fprintf(sb, "⏳ %s | 轮到你%s!\n", timerView, action)
+		return
+	}
+	for _, p := range state.Players {
+		if p.ID == game.BidTurn() {
+			fmt.Fprintf(sb, "等待 %s %s...\n", p.Name, action)
+			return
+		}
+	}
+}
+
+// writePlayPrompt 写入出牌阶段的回合提示
+func writePlayPrompt(sb *strings.Builder, state *gameClient.GameState, myPlayerID, timerView string) {
+	multInfo := ""
+	if state.Multiplier > 0 {
+		multInfo = fmt.Sprintf(" | 💥×%d", state.Multiplier)
+	}
+	if state.CurrentTurn == myPlayerID {
+		icon := common.FarmerIcon
+		if state.IsLandlord {
+			icon = common.LandlordIcon
+		}
+		fmt.Fprintf(sb, "⏳ %s | 轮到你出牌! %s%s\n", timerView, icon, multInfo)
+		return
+	}
+	for _, p := range state.Players {
+		if p.ID == state.CurrentTurn {
+			fmt.Fprintf(sb, "⏳ %s | 等待 %s 出牌...%s\n", timerView, p.Name, multInfo)
+			return
+		}
+	}
 }

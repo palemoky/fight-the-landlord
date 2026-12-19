@@ -116,12 +116,12 @@ func forceUpgrade(minVersion string) {
 	}
 
 	fmt.Printf("✅ 已升级到 %s，正在以新版本重新启动……\n\n", res.LatestVersion)
-	if err := update.Relaunch(); err != nil {
-		logger.LogError("Relaunch failed: %v", err)
-		fmt.Fprintf(os.Stderr, "❌ 重新启动失败：%v\n", err)
-		fmt.Fprintf(os.Stderr, "   升级已完成，请重新运行 ddz。\n")
-		os.Exit(1)
-	}
+	// Relaunch 成功时不会返回（新进程结束后直接以其退出码退出），能走到下面就是失败了
+	err = update.Relaunch()
+	logger.LogError("Relaunch failed: %v", err)
+	fmt.Fprintf(os.Stderr, "❌ 重新启动失败：%v\n", err)
+	fmt.Fprintf(os.Stderr, "   升级已完成，请重新运行 ddz。\n")
+	os.Exit(1)
 }
 
 // failUpgrade 打印升级失败信息与手动升级指引并退出。

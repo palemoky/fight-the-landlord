@@ -19,6 +19,12 @@ services:
         condition: service_healthy
     networks:
       - poker-network
+    healthcheck:
+      test: ["CMD", "/app/server", "-health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
 
   # DouZero 推理服务
   douzero:

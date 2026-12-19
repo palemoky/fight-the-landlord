@@ -1,4 +1,4 @@
-.PHONY: help release test coverage lint fmt clean build install proto
+.PHONY: help release test coverage lint proto
 
 # 默认目标
 .DEFAULT_GOAL := help

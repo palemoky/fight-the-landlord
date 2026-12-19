@@ -2,11 +2,8 @@
 ARG GO_VERSION=1.26
 ARG VERSION=dev
 
-# 构建阶段（dev 变体带 shell/编译器/git，用于 CI 构建）
-FROM dhi.io/golang:${GO_VERSION}-dev AS builder
-
-# dev 变体默认非 root，构建阶段切到 root 以便写入缓存目录
-USER root
+# 构建阶段
+FROM golang:${GO_VERSION}-alpine AS builder
 
 WORKDIR /app
 
@@ -23,9 +20,8 @@ ARG VERSION
 # 构建服务端二进制（CGO 关闭，产出静态二进制），注入版本号
 RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-w -s -X main.version=${VERSION}" -o /server ./cmd/server
 
-# 运行阶段：DHI static 为 distroless 风格，自带 ca-certificates，默认非 root
-# static 无 latest 标签，需固定到带日期的 tag（catalog 中查最新）
-FROM dhi.io/static:20260413-alpine3.23
+# 运行阶段：distroless static 自带 ca-certificates 和时区数据，无 shell，nonroot 标签默认非 root 运行
+FROM gcr.io/distroless/static-debian13:nonroot
 
 WORKDIR /app
 
@@ -41,8 +37,9 @@ COPY config.yaml /app/config.yaml
 # 暴露端口
 EXPOSE 1780
 
-# 注意：static 运行镜像无 shell / wget，原 HEALTHCHECK 已移除。
-# 若需容器级健康检查，请在编排层（compose/k8s）配置，或给二进制增加 -health 自检子命令。
+# 运行镜像无 shell / wget，健康检查由二进制自带的 -health 模式完成
+HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
+    CMD ["/app/server", "-health"]
 
 # 运行服务
 CMD ["/app/server"]
