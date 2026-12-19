@@ -270,3 +270,141 @@ func TestClient_SendMessage_ConcurrentWithClose(t *testing.T) {
 		assert.True(t, client.closed)
 	}
 }
+
+// readMatching 读取消息直到 match 返回 true，其间的其他消息丢弃。
+func readMatching[T any](t *testing.T, conn *websocket.Conn, want protocol.MessageType, match func(*T) bool) *T {
+	t.Helper()
+
+	for {
+		payload, err := codec.ParsePayload[T](readUntil(t, conn, want))
+		require.NoError(t, err)
+		if match(payload) {
+			return payload
+		}
+	}
+}
+
+// 对局进行中掉线再重连：重连回来的玩家要拿到对局快照和自己的回合提示，并且能继续出牌。
+func TestReconnect_MidGame(t *testing.T) {
+	t.Parallel()
+
+	srv, wsURL := newTestServer(t, nil)
+
+	// 三人进房并准备，开始对局
+	conns := make(map[string]*websocket.Conn, 3)
+	names := make(map[string]string, 3)
+	tokens := make(map[string]string, 3)
+	ids := make([]string, 0, 3)
+	var roomCode string
+	for i := range 3 {
+		conn, p := dial(t, wsURL)
+		conns[p.PlayerID] = conn
+		names[p.PlayerID] = p.PlayerName
+		tokens[p.PlayerID] = p.ReconnectToken
+		ids = append(ids, p.PlayerID)
+
+		if i == 0 {
+			send(t, conn, protocol.MsgCreateRoom, nil)
+			created, err := codec.ParsePayload[protocol.RoomCreatedPayload](readUntil(t, conn, protocol.MsgRoomCreated))
+			require.NoError(t, err)
+			roomCode = created.RoomCode
+		} else {
+			send(t, conn, protocol.MsgJoinRoom, protocol.JoinRoomPayload{RoomCode: roomCode})
+			readUntil(t, conn, protocol.MsgRoomJoined)
+		}
+	}
+	for _, id := range ids {
+		send(t, conns[id], protocol.MsgReady, nil)
+	}
+
+	// 第一个被问到的人叫地主，另外两人不抢，他成为地主并先出牌
+	first := readMatching(t, conns[ids[0]], protocol.MsgBidTurn, func(*protocol.BidTurnPayload) bool { return true })
+	landlord := first.PlayerID
+	require.Contains(t, ids, landlord)
+	send(t, conns[landlord], protocol.MsgBid, protocol.BidPayload{Bid: true})
+
+	// 找一个不是地主的人当观察者，从他的消息流里看接下来轮到谁
+	var observer string
+	for _, id := range ids {
+		if id != landlord {
+			observer = id
+			break
+		}
+	}
+	second := readMatching(t, conns[observer], protocol.MsgBidTurn, func(p *protocol.BidTurnPayload) bool {
+		return p.PlayerID != landlord
+	})
+	send(t, conns[second.PlayerID], protocol.MsgBid, protocol.BidPayload{Bid: false})
+	third := readMatching(t, conns[observer], protocol.MsgBidTurn, func(p *protocol.BidTurnPayload) bool {
+		return p.PlayerID != landlord && p.PlayerID != second.PlayerID
+	})
+	send(t, conns[third.PlayerID], protocol.MsgBid, protocol.BidPayload{Bid: false})
+
+	turn := readMatching(t, conns[observer], protocol.MsgPlayTurn, func(*protocol.PlayTurnPayload) bool { return true })
+	require.Equal(t, landlord, turn.PlayerID)
+
+	// 轮到地主出牌时他掉线了
+	require.NoError(t, conns[landlord].Close())
+	offline := readMatching(t, conns[observer], protocol.MsgPlayerOffline, func(*protocol.PlayerOfflinePayload) bool { return true })
+	require.Equal(t, landlord, offline.PlayerID)
+
+	// 掉线期间房间和对局都还在
+	require.NotNil(t, srv.roomManager.GetRoom(roomCode))
+	require.NotNil(t, srv.handler.GetGameSession(roomCode))
+
+	// 地主重连
+	conn, _ := dial(t, wsURL)
+	send(t, conn, protocol.MsgReconnect, protocol.ReconnectPayload{Token: tokens[landlord], PlayerID: landlord})
+
+	re, err := codec.ParsePayload[protocol.ReconnectedPayload](readUntil(t, conn, protocol.MsgReconnected))
+	require.NoError(t, err)
+	assert.Equal(t, landlord, re.PlayerID)
+	assert.Equal(t, names[landlord], re.PlayerName)
+	assert.Equal(t, roomCode, re.RoomCode)
+
+	// 对局快照：出牌阶段、轮到自己、地主 20 张手牌、三人都在线
+	require.NotNil(t, re.GameState, "重连响应应带对局快照")
+	state := re.GameState
+	assert.Equal(t, "playing", state.Phase)
+	assert.Equal(t, landlord, state.CurrentTurn)
+	assert.True(t, state.MustPlay)
+	require.Len(t, state.Hand, 20)
+	assert.Len(t, state.BottomCards, 3)
+	require.Len(t, state.Players, 3)
+	for _, p := range state.Players {
+		assert.True(t, p.Online, "玩家 %s 应显示在线", p.Name)
+		assert.Equal(t, p.ID == landlord, p.IsLandlord)
+	}
+
+	// 其他人收到上线通知
+	online := readMatching(t, conns[observer], protocol.MsgPlayerOnline, func(*protocol.PlayerOnlinePayload) bool { return true })
+	assert.Equal(t, landlord, online.PlayerID)
+
+	// 快照之后补发回合提示
+	resent := readMatching(t, conn, protocol.MsgPlayTurn, func(*protocol.PlayTurnPayload) bool { return true })
+	assert.Equal(t, landlord, resent.PlayerID)
+	assert.True(t, resent.MustPlay)
+	assert.Positive(t, resent.Timeout)
+
+	// 重连后继续出牌：打出最小的一张单牌
+	smallest := state.Hand[0]
+	for _, c := range state.Hand {
+		if c.Rank < smallest.Rank {
+			smallest = c
+		}
+	}
+	send(t, conn, protocol.MsgPlayCards, protocol.PlayCardsPayload{Cards: []protocol.CardInfo{smallest}})
+
+	// 自己和其他人都收到这手牌，出牌人是地主原来的身份
+	for _, c := range []*websocket.Conn{conn, conns[observer]} {
+		played := readMatching(t, c, protocol.MsgCardPlayed, func(*protocol.CardPlayedPayload) bool { return true })
+		assert.Equal(t, landlord, played.PlayerID)
+		assert.Equal(t, names[landlord], played.PlayerName)
+		assert.Equal(t, []protocol.CardInfo{smallest}, played.Cards)
+		assert.Equal(t, 19, played.CardsLeft)
+	}
+
+	// 对局继续：轮到下一个人
+	next := readMatching(t, conn, protocol.MsgPlayTurn, func(*protocol.PlayTurnPayload) bool { return true })
+	assert.NotEqual(t, landlord, next.PlayerID)
+}
