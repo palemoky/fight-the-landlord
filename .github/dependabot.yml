@@ -44,6 +44,27 @@ updates:
         patterns:
           - "*"
 
+  # Docker 基础镜像
+  - package-ecosystem: "docker"
+    directories:
+      - "/"
+      - "/douzero"
+    schedule:
+      interval: "monthly"
+      day: "monday"
+      time: "09:00"
+      timezone: "Asia/Shanghai"
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: "chore(deps)"
+    labels:
+      - "dependencies"
+      - "docker"
+    groups:
+      docker-images:
+        patterns:
+          - "*"
+
   # GitHub Actions
   - package-ecosystem: "github-actions"
     directory: "/"
