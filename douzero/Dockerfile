@@ -1,28 +1,29 @@
-# 构建阶段：dev 变体带 shell / python，用于装依赖与下载模型
-FROM dhi.io/python:3.14-dev AS builder
-
-# dev 变体默认非 root，构建阶段切到 root 以便写入 /usr/local/bin 与 /app
-USER root
+# 构建阶段：装依赖并下载模型
+FROM python:3.14-slim AS builder
 
 WORKDIR /app
 
-# 从官方镜像取 uv 二进制（DHI python 不自带 uv）
+# 从官方镜像取 uv 二进制
 COPY --from=ghcr.io/astral-sh/uv:latest /uv /usr/local/bin/uv
 
-# 安装依赖到 .venv
+# 安装依赖到 .venv；只用镜像自带的 python，保证 .venv 在运行阶段的同版本镜像里可用
+ENV UV_PYTHON_DOWNLOADS=never
 COPY pyproject.toml uv.lock* ./
 RUN uv sync --frozen --no-dev
 
 COPY src/ ./src/
 COPY server.py .
 
-# 下载 ONNX 模型（用 python urllib，dev 变体无需 wget/apt）
+# 下载 ONNX 模型（用 python urllib，无需 wget/apt）
 ARG HF_BASE=https://huggingface.co/palemoky/douzero-baselines/resolve/main/models_onnx/douzero_WP
 RUN mkdir -p models && \
     python -c "import urllib.request; base='${HF_BASE}'; [urllib.request.urlretrieve(f'{base}/{p}.onnx', f'models/{p}.onnx') for p in ('landlord','landlord_down','landlord_up')]"
 
-# 运行阶段：distroless python，默认非 root，无 shell / 包管理器
-FROM dhi.io/python:3.14
+# 运行阶段
+FROM python:3.14-slim
+
+# 以非 root 用户运行
+RUN useradd --system --uid 10001 --no-create-home douzero
 
 WORKDIR /app
 
@@ -36,8 +37,9 @@ ENV PORT=2021
 
 EXPOSE 2021
 
-# runtime 镜像自带 python，健康检查保持不变
 HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
     CMD python -c "import urllib.request; urllib.request.urlopen('http://localhost:2021/health')"
+
+USER douzero
 
 CMD ["/app/.venv/bin/python", "server.py"]

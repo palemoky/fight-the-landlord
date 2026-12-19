@@ -36,11 +36,6 @@ jobs:
   build:
     name: Build images
     runs-on: ubuntu-latest
-    # 基础镜像在 dhi.io，需要登录；fork 和 Dependabot 的 PR 拿不到密钥，跳过
-    if: >-
-      github.event_name == 'push' ||
-      (github.event.pull_request.head.repo.full_name == github.repository &&
-       github.actor != 'dependabot[bot]')
 
     steps:
       - name: Checkout code
@@ -48,13 +43,6 @@ jobs:
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v4
-
-      - name: Log in to DHI registry
-        uses: docker/login-action@v4
-        with:
-          registry: dhi.io
-          username: ${{ vars.DOCKERHUB_USERNAME }}
-          password: ${{ secrets.DOCKERHUB_TOKEN }}
 
       - name: Extract Go version
         id: go_version
