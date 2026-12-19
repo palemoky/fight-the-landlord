@@ -45,7 +45,8 @@ jobs:
 
       - name: Run tests
         # Use ci tag to skip sound tests/deps
-        run: go test -tags=ci -race -p 4 -coverprofile=coverage.out -covermode=atomic ./...
+        # -coverpkg 让跨包的集成测试也计入覆盖率（例如 server 包的端到端测试覆盖到 handler、room、session）
+        run: go test -tags=ci -race -p 4 -coverpkg=./... -coverprofile=coverage.out -covermode=atomic ./...
 
       - name: Save Go cache
         uses: actions/cache/save@v6
