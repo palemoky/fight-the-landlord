@@ -25,7 +25,15 @@ func (e *HeuristicEngine) DecidePlay(_ context.Context, botName string, gctx Gam
 		return nil
 	}
 
-	cards := rule.FindSmallestBeatingCards(gctx.Hand, gctx.RecentPlays[0].Played)
+	// 必须出牌说明自己赢下了上一轮、现在领出新的一轮，没有要压的牌。
+	// 此时 RecentPlays[0] 是自己上一手出的牌，不能拿它当目标去"压"，
+	// 否则压不过自己就会选择 pass，而领出时不允许 pass。
+	var target rule.ParsedHand
+	if !gctx.MustPlay {
+		target = gctx.RecentPlays[0].Played
+	}
+
+	cards := rule.FindSmallestBeatingCards(gctx.Hand, target)
 	if cards == nil {
 		log.Printf("🤖 %s 选择 pass", botName)
 	} else {
