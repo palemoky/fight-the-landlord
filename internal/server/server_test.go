@@ -23,29 +23,50 @@ func TestServer_RegisterUnregister_Concurrency(t *testing.T) {
 
 	var wg sync.WaitGroup
 	count := 100
+	clients := make([]*Client, count)
+	for i := range count {
+		clients[i] = &Client{ID: strconv.Itoa(i)}
+	}
 
 	// Concurrent Register
 	wg.Add(count)
-	for i := range count {
-		go func(i int) {
+	for _, c := range clients {
+		go func() {
 			defer wg.Done()
-			c := &Client{ID: strconv.Itoa(i)}
-			s.RegisterClient(c.ID, c)
-		}(i)
+			s.registerClient(c)
+		}()
 	}
 	wg.Wait()
 	assert.Equal(t, count, s.GetOnlineCount())
 
 	// Concurrent Unregister
 	wg.Add(count)
-	for i := 0; i < count; i++ {
-		go func(i int) {
+	for _, c := range clients {
+		go func() {
 			defer wg.Done()
-			s.UnregisterClient(strconv.Itoa(i))
-		}(i)
+			assert.True(t, s.unregisterClient(c))
+		}()
 	}
 	wg.Wait()
 	assert.Equal(t, 0, s.GetOnlineCount())
+}
+
+func TestServer_UnregisterClient_SupersededConnection(t *testing.T) {
+	t.Parallel()
+
+	s := &Server{clients: make(map[string]*Client)}
+	old := &Client{ID: "p1"}
+	replacement := &Client{ID: "p1"}
+
+	s.registerClient(old)
+	s.registerClient(replacement)
+
+	// 旧连接断开时不能把接管了同一 ID 的新连接注销掉
+	assert.False(t, s.unregisterClient(old))
+	assert.Equal(t, replacement, s.GetClientByID("p1"))
+
+	assert.True(t, s.unregisterClient(replacement))
+	assert.Nil(t, s.GetClientByID("p1"))
 }
 
 func TestServer_HandleHealth(t *testing.T) {

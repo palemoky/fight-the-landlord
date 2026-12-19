@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestRateLimiter_Allow(t *testing.T) {
@@ -216,11 +217,12 @@ func TestIPFilter(t *testing.T) {
 	}
 }
 
-func TestGetClientIP_ProxyHeaders(t *testing.T) {
+func TestClientIPResolver(t *testing.T) {
 	t.Parallel()
 
 	tests := []struct {
 		name       string
+		trusted    []string
 		remoteAddr string
 		headers    map[string]string
 		expectedIP string
@@ -228,35 +230,55 @@ func TestGetClientIP_ProxyHeaders(t *testing.T) {
 		{
 			name:       "Direct connection",
 			remoteAddr: "192.168.1.1:12345",
-			headers:    map[string]string{},
 			expectedIP: "192.168.1.1",
 		},
 		{
-			name:       "X-Forwarded-For single IP",
-			remoteAddr: "10.0.0.1:12345",
+			name:       "No trusted proxies: forwarded headers are ignored",
+			remoteAddr: "198.51.100.7:12345",
 			headers: map[string]string{
 				"X-Forwarded-For": "203.0.113.1",
+				"X-Real-IP":       "203.0.113.2",
 			},
+			expectedIP: "198.51.100.7",
+		},
+		{
+			name:       "Untrusted peer cannot spoof headers",
+			trusted:    []string{"10.0.0.0/8"},
+			remoteAddr: "198.51.100.7:12345",
+			headers:    map[string]string{"X-Forwarded-For": "203.0.113.1"},
+			expectedIP: "198.51.100.7",
+		},
+		{
+			name:       "Trusted proxy, single forwarded IP",
+			trusted:    []string{"10.0.0.0/8"},
+			remoteAddr: "10.0.0.1:12345",
+			headers:    map[string]string{"X-Forwarded-For": "203.0.113.1"},
 			expectedIP: "203.0.113.1",
 		},
 		{
-			name:       "X-Forwarded-For multiple IPs",
+			name:       "Trusted proxy chain: rightmost untrusted hop wins",
+			trusted:    []string{"10.0.0.0/8"},
 			remoteAddr: "10.0.0.1:12345",
-			headers: map[string]string{
-				"X-Forwarded-For": "203.0.113.1, 10.0.0.2, 10.0.0.3",
-			},
-			expectedIP: "203.0.113.1", // First IP is the original client
+			headers:    map[string]string{"X-Forwarded-For": "203.0.113.1, 10.0.0.2, 10.0.0.3"},
+			expectedIP: "203.0.113.1",
 		},
 		{
-			name:       "X-Real-IP",
+			name:       "Client-supplied leftmost value is not trusted",
+			trusted:    []string{"10.0.0.1"},
 			remoteAddr: "10.0.0.1:12345",
-			headers: map[string]string{
-				"X-Real-IP": "203.0.113.2",
-			},
+			headers:    map[string]string{"X-Forwarded-For": "1.2.3.4, 203.0.113.9"},
+			expectedIP: "203.0.113.9",
+		},
+		{
+			name:       "X-Real-IP from trusted proxy",
+			trusted:    []string{"10.0.0.1"},
+			remoteAddr: "10.0.0.1:12345",
+			headers:    map[string]string{"X-Real-IP": "203.0.113.2"},
 			expectedIP: "203.0.113.2",
 		},
 		{
 			name:       "X-Forwarded-For takes precedence over X-Real-IP",
+			trusted:    []string{"10.0.0.1"},
 			remoteAddr: "10.0.0.1:12345",
 			headers: map[string]string{
 				"X-Forwarded-For": "203.0.113.3",
@@ -264,11 +286,27 @@ func TestGetClientIP_ProxyHeaders(t *testing.T) {
 			},
 			expectedIP: "203.0.113.3",
 		},
+		{
+			name:       "Trusted IPv6 proxy",
+			trusted:    []string{"fd00::/8"},
+			remoteAddr: "[fd00::1]:12345",
+			headers:    map[string]string{"X-Forwarded-For": "2001:db8::5"},
+			expectedIP: "2001:db8::5",
+		},
+		{
+			name:       "Trusted proxy without headers falls back to peer",
+			trusted:    []string{"10.0.0.1"},
+			remoteAddr: "10.0.0.1:12345",
+			expectedIP: "10.0.0.1",
+		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
+
+			resolver, err := NewClientIPResolver(tt.trusted)
+			require.NoError(t, err)
 
 			req, _ := http.NewRequest(http.MethodGet, "/", http.NoBody)
 			req.RemoteAddr = tt.remoteAddr
@@ -276,10 +314,39 @@ func TestGetClientIP_ProxyHeaders(t *testing.T) {
 				req.Header.Set(k, v)
 			}
 
-			ip := GetClientIP(req)
-			assert.Equal(t, tt.expectedIP, ip)
+			assert.Equal(t, tt.expectedIP, resolver.Resolve(req))
 		})
 	}
+}
+
+func TestNewClientIPResolver_InvalidEntry(t *testing.T) {
+	t.Parallel()
+
+	_, err := NewClientIPResolver([]string{"10.0.0.0/8", "not-an-ip"})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "not-an-ip")
+}
+
+func TestMessageRateLimiter_WarningsDecay(t *testing.T) {
+	t.Parallel()
+
+	ml := NewMessageRateLimiter(1)
+	clientID := "client"
+
+	// 第 2、3 条超限，累计 2 次警告
+	for range 3 {
+		ml.AllowMessage(clientID)
+	}
+	require.Equal(t, 2, ml.GetWarningCount(clientID))
+
+	// 把上次超限挪到有效期之前：下一次超限应从 1 重新计数
+	ml.mu.Lock()
+	ml.limits[clientID].lastWarning = time.Now().Add(-2 * warningDecay)
+	ml.mu.Unlock()
+
+	allowed, _ := ml.AllowMessage(clientID)
+	assert.False(t, allowed)
+	assert.Equal(t, 1, ml.GetWarningCount(clientID))
 }
 
 func TestMessageRateLimiter(t *testing.T) {

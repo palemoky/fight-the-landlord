@@ -18,6 +18,8 @@ const (
 	pongWait       = 60 * time.Second    // 读取超时（pong 等待时间）
 	pingPeriod     = (pongWait * 9) / 10 // ping 发送间隔（必须小于 pongWait）
 	maxMessageSize = 4096                // 消息最大大小
+
+	maxRateWarnings = 5 // 超速警告累计超过该次数后断开连接
 )
 
 // 昵称词库
@@ -55,6 +57,11 @@ type Client struct {
 	conn   *websocket.Conn
 	send   chan []byte
 
+	// onDisconnect 在连接彻底结束时调用一次，用于归还连接数名额。
+	onDisconnect func()
+
+	// mu 保护 ID、Name、RoomID 与 closed。
+	// ID 和 Name 在断线重连时会被改写为原会话的身份，并发读取须走 GetID / GetName。
 	mu     sync.RWMutex
 	closed bool
 }
@@ -74,7 +81,12 @@ func NewClient(s *Server, conn *websocket.Conn) *Client {
 func (c *Client) ReadPump() {
 	defer func() {
 		c.handleDisconnect()
+		// 关闭发送通道，让 WritePump 立即退出，而不是等到下一次写入失败
+		c.Close()
 		_ = c.conn.Close()
+		if c.onDisconnect != nil {
+			c.onDisconnect()
+		}
 	}()
 
 	c.conn.SetReadLimit(maxMessageSize)
@@ -94,13 +106,15 @@ func (c *Client) ReadPump() {
 		}
 
 		// 消息速率限制检查
-		allowed, warning := c.server.messageLimiter.AllowMessage(c.ID)
+		// 每次循环重新取 ID：重连后身份会变
+		id := c.GetID()
+		allowed, warning := c.server.messageLimiter.AllowMessage(id)
 		if !allowed {
-			log.Printf("⚠️ 客户端 %s (IP: %s) 消息过于频繁", c.Name, c.IP)
+			log.Printf("⚠️ 客户端 %s (IP: %s) 消息过于频繁", c.GetName(), c.IP)
 			c.SendMessage(codec.NewErrorMessageWithText(protocol.ErrCodeRateLimit, "消息发送过于频繁"))
 			// 如果警告次数过多，断开连接
-			if c.server.messageLimiter.GetWarningCount(c.ID) > 5 {
-				log.Printf("🚫 客户端 %s 因多次超速被断开连接", c.Name)
+			if c.server.messageLimiter.GetWarningCount(id) > maxRateWarnings {
+				log.Printf("🚫 客户端 %s 因多次超速被断开连接", c.GetName())
 				break
 			}
 			continue
@@ -162,43 +176,56 @@ func (c *Client) WritePump() {
 
 // SendMessage 发送消息给客户端
 func (c *Client) SendMessage(msg *protocol.Message) {
-	c.mu.RLock()
-	if c.closed {
-		c.mu.RUnlock()
-		return
-	}
-	c.mu.RUnlock()
-
 	data, err := codec.Encode(msg)
 	if err != nil {
 		log.Printf("消息编码错误: %v", err)
 		return
 	}
 
+	// 写入通道期间必须持有读锁：Close 在写锁下关闭通道，
+	// 若先放锁再写入，可能向已关闭的通道发送而 panic。
+	c.mu.RLock()
+	if c.closed {
+		c.mu.RUnlock()
+		return
+	}
 	select {
 	case c.send <- data:
+		c.mu.RUnlock()
+		return
 	default:
-		// 发送缓冲区已满，关闭连接
-		log.Printf("客户端 %s 发送缓冲区已满", c.ID)
-		c.Close()
 	}
+	id := c.ID
+	c.mu.RUnlock()
+
+	// 发送缓冲区已满，关闭连接
+	log.Printf("客户端 %s 发送缓冲区已满", id)
+	c.Close()
 }
 
 // handleDisconnect 处理断开连接
 func (c *Client) handleDisconnect() {
+	// 从服务器注销连接（但保留会话）。
+	// 若该 ID 已被重连的新连接接管，会话和房间都归新连接所有，这里不能再动。
+	if !c.server.unregisterClient(c) {
+		return
+	}
+
+	id := c.GetID()
+
 	// 标记会话为离线状态
-	c.server.sessionManager.SetOffline(c.ID)
+	c.server.sessionManager.SetOffline(id)
 
 	// 如果在房间中，通知房间玩家掉线（但不移除）
-	if c.RoomID != "" {
+	if c.GetRoom() != "" {
 		c.server.roomManager.NotifyPlayerOffline(c)
 	}
 
 	// 如果在匹配队列中，移除
 	c.server.matcher.RemoveFromQueue(c)
 
-	// 从服务器注销连接（但保留会话）
-	c.server.unregisterClient(c)
+	// 释放按客户端 ID 记录的限流状态
+	c.server.clearRateLimits(id)
 }
 
 // Close 关闭客户端连接
@@ -210,6 +237,14 @@ func (c *Client) Close() {
 		c.closed = true
 		close(c.send)
 	}
+}
+
+// setIdentity 把连接的身份改写为已有会话的身份（断线重连）。
+func (c *Client) setIdentity(id, name string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.ID = id
+	c.Name = name
 }
 
 // SetRoom 设置客户端所在房间
@@ -227,6 +262,16 @@ func (c *Client) GetRoom() string {
 }
 
 // Interface implementations for types.ClientInterface
-func (c *Client) GetID() string   { return c.ID }
-func (c *Client) GetName() string { return c.Name }
-func (c *Client) IsBot() bool     { return false }
+func (c *Client) GetID() string {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.ID
+}
+
+func (c *Client) GetName() string {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.Name
+}
+
+func (c *Client) IsBot() bool { return false }

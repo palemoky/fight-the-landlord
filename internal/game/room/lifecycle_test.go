@@ -9,6 +9,8 @@ import (
 
 	"github.com/palemoky/fight-the-landlord/internal/apperrors"
 	"github.com/palemoky/fight-the-landlord/internal/config"
+	"github.com/palemoky/fight-the-landlord/internal/protocol"
+	"github.com/palemoky/fight-the-landlord/internal/protocol/codec"
 	"github.com/palemoky/fight-the-landlord/internal/server/storage"
 	"github.com/palemoky/fight-the-landlord/internal/testutil"
 )
@@ -93,7 +95,7 @@ func TestReconnectPlayer_Success(t *testing.T) {
 	require.NoError(t, err)
 
 	// Reconnect
-	err = rm.ReconnectPlayer(oldClient, newClient)
+	err = rm.ReconnectPlayer(room.Code, newClient)
 	require.NoError(t, err)
 
 	// Verify new client is in room
@@ -115,13 +117,10 @@ func TestReconnectPlayer_RoomNotFound(t *testing.T) {
 	t.Parallel()
 
 	rm := NewRoomManager(storage.NewRedisStore(nil), config.GameConfig{RoomTimeout: 10})
-	oldClient := testutil.NewSimpleClient("p1", "Player1")
 	newClient := testutil.NewSimpleClient("p1", "Player1")
 
-	// Set room code but room doesn't exist
-	oldClient.SetRoom("NONEXISTENT")
-
-	err := rm.ReconnectPlayer(oldClient, newClient)
+	// Room code given but room doesn't exist
+	err := rm.ReconnectPlayer("NONEXISTENT", newClient)
 	assert.ErrorIs(t, err, apperrors.ErrRoomNotFound)
 }
 
@@ -130,7 +129,6 @@ func TestReconnectPlayer_PlayerNotInRoom(t *testing.T) {
 
 	rm := NewRoomManager(storage.NewRedisStore(nil), config.GameConfig{RoomTimeout: 10})
 	client1 := testutil.NewSimpleClient("p1", "Player1")
-	oldClient := testutil.NewSimpleClient("p2", "Player2")
 	newClient := testutil.NewSimpleClient("p2", "Player2")
 
 	// Create room with client1
@@ -138,8 +136,7 @@ func TestReconnectPlayer_PlayerNotInRoom(t *testing.T) {
 	require.NoError(t, err)
 
 	// Try to reconnect client2 who was never in the room
-	oldClient.SetRoom(room.Code)
-	err = rm.ReconnectPlayer(oldClient, newClient)
+	err = rm.ReconnectPlayer(room.Code, newClient)
 	assert.ErrorIs(t, err, apperrors.ErrNotInRoom)
 }
 
@@ -147,11 +144,10 @@ func TestReconnectPlayer_NotInAnyRoom(t *testing.T) {
 	t.Parallel()
 
 	rm := NewRoomManager(storage.NewRedisStore(nil), config.GameConfig{RoomTimeout: 10})
-	oldClient := testutil.NewSimpleClient("p1", "Player1")
 	newClient := testutil.NewSimpleClient("p1", "Player1")
 
 	// Client not in any room
-	err := rm.ReconnectPlayer(oldClient, newClient)
+	err := rm.ReconnectPlayer("", newClient)
 	assert.NoError(t, err) // Should return nil, not error
 }
 
@@ -271,5 +267,47 @@ func TestSetAllPlayersReady(t *testing.T) {
 	for _, p := range room.Players {
 		assert.True(t, p.Ready)
 	}
+	room.mu.RUnlock()
+}
+
+// 掉线的玩家仍占着座位；此后房间里的广播、取玩家信息都不能因为他不在线而崩溃。
+func TestNotifyPlayerOffline_RoomStaysUsable(t *testing.T) {
+	t.Parallel()
+
+	rm := NewRoomManager(storage.NewRedisStore(nil), config.GameConfig{RoomTimeout: 10})
+	a := testutil.NewSimpleClient("a", "Alice")
+	b := testutil.NewSimpleClient("b", "Bob")
+	c := testutil.NewSimpleClient("c", "Carol")
+
+	room, err := rm.CreateRoom(a)
+	require.NoError(t, err)
+	_, err = rm.JoinRoom(b, room.Code)
+	require.NoError(t, err)
+
+	rm.NotifyPlayerOffline(a)
+
+	// 第三人加入会向房间内其他人广播
+	_, err = rm.JoinRoom(c, room.Code)
+	require.NoError(t, err)
+
+	self, all := room.PlayerInfoSnapshot("a")
+	assert.Equal(t, "Alice", self.Name)
+	assert.Len(t, all, 3)
+
+	assert.NotPanics(t, func() {
+		room.Broadcast(codec.NewErrorMessage(protocol.ErrCodeUnknown))
+	})
+
+	room.mu.RLock()
+	assert.True(t, room.Players["a"].Offline)
+	assert.False(t, room.Players["b"].Offline)
+	room.mu.RUnlock()
+
+	// 重连后恢复在线
+	a2 := testutil.NewSimpleClient("a", "Alice")
+	require.NoError(t, rm.ReconnectPlayer(room.Code, a2))
+	room.mu.RLock()
+	assert.False(t, room.Players["a"].Offline)
+	assert.Equal(t, a2, room.Players["a"].Client)
 	room.mu.RUnlock()
 }

@@ -55,6 +55,7 @@ type Server struct {
 	messageLimiter *MessageRateLimiter
 	chatLimiter    *ChatRateLimiter
 	ipFilter       *IPFilter
+	ipResolver     *ClientIPResolver
 
 	// 连接控制
 	maxConnections int
@@ -67,6 +68,11 @@ type Server struct {
 
 // NewServer 创建服务器实例
 func NewServer(cfg *config.Config) (*Server, error) {
+	ipResolver, err := NewClientIPResolver(cfg.Security.TrustedProxies)
+	if err != nil {
+		return nil, err
+	}
+
 	// 初始化 Redis 客户端
 	rdb := redis.NewClient(&redis.Options{
 		Addr:     cfg.Redis.Addr,
@@ -101,7 +107,8 @@ func NewServer(cfg *config.Config) (*Server, error) {
 			cfg.Security.ChatLimit.MaxPerMinute,
 			cfg.Security.ChatLimit.CooldownDuration(),
 		),
-		ipFilter: NewIPFilter(),
+		ipFilter:   NewIPFilter(),
+		ipResolver: ipResolver,
 		// 初始化连接控制
 		maxConnections: cfg.Server.MaxConnections,
 		semaphore:      make(chan struct{}, cfg.Server.MaxConnections),

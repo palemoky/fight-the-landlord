@@ -36,10 +36,6 @@ func (m *MockServer) GetClientByID(id string) types.ClientInterface {
 	return args.Get(0).(types.ClientInterface)
 }
 
-func (m *MockServer) RegisterClient(id string, client types.ClientInterface) {
-	m.Called(id, client)
-}
-
-func (m *MockServer) UnregisterClient(id string) {
-	m.Called(id)
+func (m *MockServer) RebindClient(client types.ClientInterface, playerID, playerName string) {
+	m.Called(client, playerID, playerName)
 }

@@ -10,8 +10,8 @@ type ServerInterface interface {
 	GetOnlineCount() int
 	BroadcastToLobby(msg *protocol.Message)
 	GetClientByID(id string) ClientInterface
-	RegisterClient(id string, client ClientInterface)
-	UnregisterClient(id string)
+	// RebindClient 让新连接接管已有会话的身份（断线重连）
+	RebindClient(client ClientInterface, playerID, playerName string)
 }
 
 // ClientInterface 定义客户端接口

@@ -33,6 +33,12 @@ security:
   # 允许的来源（设置为 ["*"] 允许所有）
   allowed_origins:
     - "*"
+  # 可信反向代理的 IP 或 CIDR。只有来自这些地址的连接，才采信其
+  # X-Forwarded-For / X-Real-IP 头作为客户端真实 IP。
+  # 留空表示服务直接面向客户端，代理头一律忽略（防止伪造 IP 绕过限流）。
+  # 部署在 Nginx / Caddy / Cloudflare Tunnel 等之后时必须填写，否则所有玩家会被视为同一个 IP。
+  # 也可用环境变量 SECURITY_TRUSTED_PROXIES（逗号分隔）设置。
+  trusted_proxies: []
   # 连接速率限制
   rate_limit:
     # 每秒最大连接数（per IP）

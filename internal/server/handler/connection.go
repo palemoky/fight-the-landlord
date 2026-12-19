@@ -6,7 +6,6 @@ import (
 
 	"github.com/palemoky/fight-the-landlord/internal/protocol"
 	"github.com/palemoky/fight-the-landlord/internal/protocol/codec"
-	"github.com/palemoky/fight-the-landlord/internal/server/session"
 	"github.com/palemoky/fight-the-landlord/internal/types"
 )
 
@@ -45,13 +44,27 @@ func (h *Handler) handleReconnect(client types.ClientInterface, msg *protocol.Me
 		return
 	}
 
-	// 注意：由于ClientInterface不允许修改ID/Name，我们需要通过Server层面处理
-	// 这里我们假设client已经是正确的类型，可以进行类型断言
-	oldID := client.GetID()
+	// 新连接握手时拿到的是一个临时身份。它若已经用临时身份进了房间或匹配队列，
+	// 那些状态是按临时 ID 记录的，换身份后就对不上了，因此不允许再重连。
+	tempID := client.GetID()
+	if tempID != session.PlayerID {
+		if client.GetRoom() != "" {
+			client.SendMessage(codec.NewErrorMessageWithText(protocol.ErrCodeUnknown, "已在房间中，无法重连"))
+			return
+		}
+		if h.matcher != nil {
+			h.matcher.RemoveFromQueue(client)
+		}
+	}
 
-	// 从旧 ID 注销，用新 ID 注册
-	h.server.UnregisterClient(oldID)
-	h.server.RegisterClient(session.PlayerID, client)
+	// 让新连接接管原会话的身份：此后 client.GetID() 返回原玩家 ID，
+	// 房间和对局里按玩家 ID 记录的状态才能对上。
+	h.server.RebindClient(client, session.PlayerID, session.PlayerName)
+
+	// 临时身份的会话不再有人使用
+	if tempID != session.PlayerID {
+		h.sessionManager.DeleteSession(tempID)
+	}
 
 	// 标记会话上线
 	h.sessionManager.SetOnline(session.PlayerID)
@@ -62,17 +75,15 @@ func (h *Handler) handleReconnect(client types.ClientInterface, msg *protocol.Me
 		PlayerName: session.PlayerName,
 	}
 
-	// 如果在房间中，尝试恢复房间信息
-	if session.RoomCode != "" {
-		h.tryRestoreRoomState(client, session, &reconnectPayload)
-	}
+	// 如果断线前在房间中，恢复房间信息
+	h.tryRestoreRoomState(client, session.PlayerID, &reconnectPayload)
 
 	// 发送重连成功消息
 	client.SendMessage(codec.MustNewMessage(protocol.MsgReconnected, reconnectPayload))
 
 	// 快照恢复后，若正轮到该玩家，补发当前回合通知，恢复其操作提示与倒计时（快照本身不含 IsGrab / 剩余时间等回合信息）。须在 MsgReconnected 之后发送，确保客户端先应用快照、再设置回合提示。
 	if reconnectPayload.GameState != nil && reconnectPayload.GameState.CurrentTurn == session.PlayerID {
-		if gameSession := h.GetGameSession(session.RoomCode); gameSession != nil {
+		if gameSession := h.GetGameSession(reconnectPayload.RoomCode); gameSession != nil {
 			gameSession.ResendTurnTo(client)
 		}
 	}
@@ -81,28 +92,23 @@ func (h *Handler) handleReconnect(client types.ClientInterface, msg *protocol.Me
 }
 
 // tryRestoreRoomState 尝试恢复房间状态
-func (h *Handler) tryRestoreRoomState(client types.ClientInterface, session *session.PlayerSession, payload *protocol.ReconnectedPayload) {
-	room := h.roomManager.GetRoom(session.RoomCode)
+func (h *Handler) tryRestoreRoomState(client types.ClientInterface, playerID string, payload *protocol.ReconnectedPayload) {
+	// 以房间里的座位为准查找，而不是依赖会话里记录的房间号
+	room := h.roomManager.GetRoomByPlayerID(playerID)
 	if room == nil {
 		return
 	}
 
-	oldClient := h.server.GetClientByID(session.PlayerID)
-	if oldClient == nil {
-		return
-	}
-
-	// 重连到房间
-	if err := h.roomManager.ReconnectPlayer(oldClient, client); err != nil {
+	// 重连到房间（内部会设置 client 的房间号）
+	if err := h.roomManager.ReconnectPlayer(room.Code, client); err != nil {
 		log.Printf("重连到房间失败: %v", err)
 		return
 	}
 
-	client.SetRoom(session.RoomCode)
-	payload.RoomCode = session.RoomCode
+	payload.RoomCode = room.Code
 
 	// 如果游戏正在进行，恢复游戏状态
-	if gameSession := h.GetGameSession(session.RoomCode); gameSession != nil {
-		payload.GameState = gameSession.BuildGameStateDTO(session.PlayerID, h.sessionManager)
+	if gameSession := h.GetGameSession(room.Code); gameSession != nil {
+		payload.GameState = gameSession.BuildGameStateDTO(playerID, h.sessionManager)
 	}
 }

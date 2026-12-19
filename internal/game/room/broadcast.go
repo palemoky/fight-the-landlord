@@ -38,9 +38,19 @@ func (r *Room) checkAllReady() bool {
 	return true
 }
 
-// GetPlayerInfo 获取玩家信息
+// PlayerInfoSnapshot 在读锁下取指定玩家和全体玩家的信息，供未持有房间锁的调用方使用。
+func (r *Room) PlayerInfoSnapshot(playerID string) (self protocol.PlayerInfo, all []protocol.PlayerInfo) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return r.GetPlayerInfo(playerID), r.GetAllPlayersInfo()
+}
+
+// GetPlayerInfo 获取玩家信息（调用者须持有房间锁）；玩家不在房间时返回零值。
 func (r *Room) GetPlayerInfo(playerID string) protocol.PlayerInfo {
-	player := r.Players[playerID]
+	player, ok := r.Players[playerID]
+	if !ok {
+		return protocol.PlayerInfo{}
+	}
 	cardsCount := 0
 	// 游戏会话由外部调用方管理，此处暂不传入
 	return protocol.PlayerInfo{
@@ -54,7 +64,7 @@ func (r *Room) GetPlayerInfo(playerID string) protocol.PlayerInfo {
 	}
 }
 
-// GetAllPlayersInfo 获取所有玩家信息
+// GetAllPlayersInfo 获取所有玩家信息（调用者须持有房间锁）
 func (r *Room) GetAllPlayersInfo() []protocol.PlayerInfo {
 	infos := make([]protocol.PlayerInfo, 0, len(r.Players))
 	for _, id := range r.PlayerOrder {

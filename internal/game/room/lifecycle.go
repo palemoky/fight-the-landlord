@@ -38,13 +38,13 @@ func (rm *RoomManager) NotifyPlayerOffline(client types.ClientInterface) {
 
 	// 标记当前玩家为离线
 	if player, exists := room.Players[client.GetID()]; exists {
-		player.Client = nil
+		player.Offline = true
 	}
 
 	// 检查所有玩家是否都离线
 	allOffline := true
 	for _, player := range room.Players {
-		if player.Client != nil {
+		if !player.Offline {
 			allOffline = false
 			// 通知其他在线玩家
 			player.Client.SendMessage(codec.MustNewMessage(protocol.MsgPlayerOffline, protocol.PlayerOfflinePayload{
@@ -74,9 +74,11 @@ func (rm *RoomManager) NotifyPlayerOffline(client types.ClientInterface) {
 	log.Printf("📴 玩家 %s 在房间 %s 中掉线", client.GetName(), roomCode)
 }
 
-// ReconnectPlayer 玩家重连到房间
-func (rm *RoomManager) ReconnectPlayer(oldClient, newClient types.ClientInterface) error {
-	roomCode := oldClient.GetRoom()
+// ReconnectPlayer 把重连上来的新连接接回它原先所在的房间。
+//
+// newClient 必须已经接管了原玩家的 ID（见 Server.RebindClient），
+// 房间按玩家 ID 找到原来的座位并替换其连接。
+func (rm *RoomManager) ReconnectPlayer(roomCode string, newClient types.ClientInterface) error {
 	if roomCode == "" {
 		return nil // 不在房间中，无需重连
 	}
@@ -90,7 +92,7 @@ func (rm *RoomManager) ReconnectPlayer(oldClient, newClient types.ClientInterfac
 
 	room.mu.Lock()
 
-	player, exists := room.Players[oldClient.GetID()]
+	player, exists := room.Players[newClient.GetID()]
 	if !exists {
 		room.mu.Unlock()
 		return apperrors.ErrNotInRoom
@@ -98,11 +100,12 @@ func (rm *RoomManager) ReconnectPlayer(oldClient, newClient types.ClientInterfac
 
 	// 更新客户端引用
 	player.Client = newClient
+	player.Offline = false
 	newClient.SetRoom(roomCode)
 
 	// 通知其他玩家该玩家已上线
 	for id, p := range room.Players {
-		if id != newClient.GetID() && p.Client != nil {
+		if id != newClient.GetID() && !p.Offline {
 			p.Client.SendMessage(codec.MustNewMessage(protocol.MsgPlayerOnline, protocol.PlayerOnlinePayload{
 				PlayerID:   newClient.GetID(),
 				PlayerName: newClient.GetName(),

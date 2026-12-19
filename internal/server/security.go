@@ -5,6 +5,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"net/netip"
 	"strings"
 	"sync"
 	"time"
@@ -224,27 +225,99 @@ func (f *IPFilter) IsAllowed(ip string) bool {
 
 // --- 辅助函数 ---
 
-// GetClientIP 获取客户端真实 IP
-func GetClientIP(r *http.Request) string {
-	// 检查代理头
-	forwarded := r.Header.Get("X-Forwarded-For")
-	if forwarded != "" {
-		// 取第一个 IP（最原始的客户端）
-		parts := strings.Split(forwarded, ",")
-		return strings.TrimSpace(parts[0])
+// ClientIPResolver 解析客户端真实 IP。
+//
+// X-Forwarded-For / X-Real-IP 由请求方随意填写，只有当直连对端是受信任的
+// 反向代理时才可采信，否则任何人都能伪造来源 IP 绕过按 IP 的限流与封禁。
+type ClientIPResolver struct {
+	trusted []netip.Prefix
+
+	warnOnce sync.Once // 未配置可信代理却收到代理头时，只提示一次
+}
+
+// NewClientIPResolver 创建解析器。trustedProxies 的每一项是 IP 或 CIDR；
+// 为空表示服务直接面向客户端，代理头一律忽略。
+func NewClientIPResolver(trustedProxies []string) (*ClientIPResolver, error) {
+	res := &ClientIPResolver{}
+	for _, entry := range trustedProxies {
+		entry = strings.TrimSpace(entry)
+		if entry == "" {
+			continue
+		}
+		if prefix, err := netip.ParsePrefix(entry); err == nil {
+			res.trusted = append(res.trusted, prefix.Masked())
+			continue
+		}
+		addr, err := netip.ParseAddr(entry)
+		if err != nil {
+			return nil, fmt.Errorf("无效的可信代理地址 %q（应为 IP 或 CIDR）", entry)
+		}
+		addr = addr.Unmap()
+		res.trusted = append(res.trusted, netip.PrefixFrom(addr, addr.BitLen()))
+	}
+	return res, nil
+}
+
+// isTrusted 判断地址是否属于可信代理
+func (res *ClientIPResolver) isTrusted(ip string) bool {
+	addr, err := netip.ParseAddr(strings.TrimSpace(ip))
+	if err != nil {
+		return false
+	}
+	addr = addr.Unmap()
+	for _, prefix := range res.trusted {
+		if prefix.Contains(addr) {
+			return true
+		}
+	}
+	return false
+}
+
+// Resolve 获取客户端真实 IP
+func (res *ClientIPResolver) Resolve(r *http.Request) string {
+	remoteIP, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		remoteIP = r.RemoteAddr
 	}
 
-	realIP := r.Header.Get("X-Real-IP")
+	forwarded := r.Header.Get("X-Forwarded-For")
+	realIP := strings.TrimSpace(r.Header.Get("X-Real-IP"))
+
+	// 直连对端不是可信代理：代理头不可信，直接用连接地址
+	if !res.isTrusted(remoteIP) {
+		if len(res.trusted) == 0 && (forwarded != "" || realIP != "") {
+			res.warnOnce.Do(func() {
+				log.Printf("⚠️ 收到代理头（X-Forwarded-For / X-Real-IP）但未配置 security.trusted_proxies，已忽略。" +
+					"若服务部署在反向代理之后，请配置可信代理地址，否则所有玩家会被视为同一个 IP")
+			})
+		}
+		return remoteIP
+	}
+
+	// 每一跳代理都把它看到的对端追加到末尾，所以从右往左找第一个不是可信代理的地址。
+	// 最左边的值由客户端自己填写，不能直接采信。
+	if forwarded != "" {
+		parts := strings.Split(forwarded, ",")
+		for i := len(parts) - 1; i >= 0; i-- {
+			ip := strings.TrimSpace(parts[i])
+			if ip == "" {
+				continue
+			}
+			if !res.isTrusted(ip) {
+				return ip
+			}
+		}
+		// 整条链都是可信代理，取最初的一跳
+		if first := strings.TrimSpace(parts[0]); first != "" {
+			return first
+		}
+	}
+
 	if realIP != "" {
 		return realIP
 	}
 
-	// 从连接中获取
-	ip, _, err := net.SplitHostPort(r.RemoteAddr)
-	if err != nil {
-		return r.RemoteAddr
-	}
-	return ip
+	return remoteIP
 }
 
 // --- 消息速率限制 ---
@@ -259,10 +332,15 @@ type MessageRateLimiter struct {
 }
 
 type messageRate struct {
-	count     int
-	lastReset time.Time
-	warnings  int // 警告次数
+	count       int
+	lastReset   time.Time
+	warnings    int       // 警告次数
+	lastWarning time.Time // 最近一次超限的时间
 }
+
+// warningDecay 是超速警告的有效期：这段时间内没有再次超限，累计的警告清零。
+// 否则长时间在线的正常玩家偶尔手快几次，累计起来也会被断开。
+const warningDecay = time.Minute
 
 // NewMessageRateLimiter 创建消息速率限制器
 func NewMessageRateLimiter(maxPerSecond int) *MessageRateLimiter {
@@ -300,7 +378,11 @@ func (ml *MessageRateLimiter) AllowMessage(clientID string) (allowed, warning bo
 
 	// 超过限制
 	if rate.count > ml.maxMessagesPerSecond {
+		if now.Sub(rate.lastWarning) > warningDecay {
+			rate.warnings = 0
+		}
 		rate.warnings++
+		rate.lastWarning = now
 		return false, true
 	}
 

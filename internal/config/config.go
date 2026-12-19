@@ -84,6 +84,7 @@ type GameConfig struct {
 // SecurityConfig 安全配置
 type SecurityConfig struct {
 	AllowedOrigins []string           `yaml:"allowed_origins"` // 允许的来源
+	TrustedProxies []string           `yaml:"trusted_proxies"` // 可信反向代理（IP 或 CIDR），只采信来自它们的代理头
 	RateLimit      RateLimitConfig    `yaml:"rate_limit"`      // 连接速率限制
 	MessageLimit   MessageLimitConfig `yaml:"message_limit"`   // 消息速率限制
 	ChatLimit      ChatLimitConfig    `yaml:"chat_limit"`      // 聊天消息速率限制
@@ -224,6 +225,7 @@ func loadFromEnv(cfg *Config) {
 
 	// Security
 	getEnvStrSlice("SECURITY_ALLOWED_ORIGINS", &cfg.Security.AllowedOrigins)
+	getEnvStrSlice("SECURITY_TRUSTED_PROXIES", &cfg.Security.TrustedProxies)
 	getEnvInt("SECURITY_RATE_LIMIT_PER_SECOND", &cfg.Security.RateLimit.MaxPerSecond)
 	getEnvInt("SECURITY_MESSAGE_LIMIT_PER_SECOND", &cfg.Security.MessageLimit.MaxPerSecond)
 }
