@@ -13,13 +13,19 @@ import (
 )
 
 // readPump 从服务器读取消息
-func (c *Client) readPump() {
+func (c *Client) readPump(conn *websocket.Conn, stop chan struct{}) {
 	defer c.handleReadExit()
+	// 先通知同一条连接的写协程退出，再处理重连
+	defer close(stop)
 
-	c.setupPongHandler()
+	_ = conn.SetReadDeadline(time.Now().Add(pongWait))
+	conn.SetPongHandler(func(string) error {
+		_ = conn.SetReadDeadline(time.Now().Add(pongWait))
+		return nil
+	})
 
 	for {
-		_, message, err := c.conn.ReadMessage()
+		_, message, err := conn.ReadMessage()
 		if err != nil {
 			c.handleReadError(err)
 			return
@@ -40,6 +46,15 @@ func (c *Client) handleReadExit() {
 		logger.LogPanic(r)
 		log.Printf("[PANIC] readPump panic recovered: %v", r)
 	}
+
+	// 调用方主动关闭的连接不重连
+	c.mu.RLock()
+	closed := c.closed
+	c.mu.RUnlock()
+	if closed {
+		return
+	}
+
 	// 尝试重连
 	if c.ReconnectToken != "" && !c.reconnecting.Load() {
 		go c.tryReconnect()
@@ -49,14 +64,6 @@ func (c *Client) handleReadExit() {
 			c.OnClose()
 		}
 	}
-}
-
-func (c *Client) setupPongHandler() {
-	_ = c.conn.SetReadDeadline(time.Now().Add(pongWait))
-	c.conn.SetPongHandler(func(string) error {
-		_ = c.conn.SetReadDeadline(time.Now().Add(pongWait))
-		return nil
-	})
 }
 
 func (c *Client) handleReadError(err error) {
@@ -139,7 +146,7 @@ func (c *Client) handleInternalMessage(msg *protocol.Message) (isReconnected, sw
 }
 
 // writePump 向服务器写入消息
-func (c *Client) writePump() {
+func (c *Client) writePump(conn *websocket.Conn, stop <-chan struct{}) {
 	ticker := time.NewTicker(pingPeriod)
 	defer func() {
 		if r := recover(); r != nil {
@@ -147,27 +154,25 @@ func (c *Client) writePump() {
 			log.Printf("[PANIC] writePump panic recovered: %v", r)
 		}
 		ticker.Stop()
-		_ = c.conn.Close()
+		_ = conn.Close()
 	}()
 
 	for {
 		select {
-		case message, ok := <-c.send:
-			_ = c.conn.SetWriteDeadline(time.Now().Add(writeWait))
-			if !ok {
-				_ = c.conn.WriteMessage(websocket.CloseMessage, []byte{})
-				return
-			}
-
-			if err := c.conn.WriteMessage(websocket.BinaryMessage, message); err != nil {
+		case message := <-c.send:
+			_ = conn.SetWriteDeadline(time.Now().Add(writeWait))
+			if err := conn.WriteMessage(websocket.BinaryMessage, message); err != nil {
 				return
 			}
 
 		case <-ticker.C:
-			_ = c.conn.SetWriteDeadline(time.Now().Add(writeWait))
-			if err := c.conn.WriteMessage(websocket.PingMessage, nil); err != nil {
+			_ = conn.SetWriteDeadline(time.Now().Add(writeWait))
+			if err := conn.WriteMessage(websocket.PingMessage, nil); err != nil {
 				return
 			}
+
+		case <-stop:
+			return
 
 		case <-c.done:
 			return

@@ -78,13 +78,24 @@ func (c *Client) Connect() error {
 		return err
 	}
 
+	c.mu.Lock()
 	c.conn = conn
+	c.mu.Unlock()
 
-	// 启动读写协程
-	go c.readPump()
-	go c.writePump()
+	c.startPumps(conn)
 
 	return nil
+}
+
+// startPumps 为一条连接启动读写协程。
+//
+// 两个协程只操作传入的这条连接，并共用一个 stop 信号：读协程退出时关闭它，
+// 写协程随之退出。重连会换上新连接并再启动一对协程，旧的那对不能再碰
+// c.conn —— 否则旧的写协程会往新连接上写，和新的写协程并发写同一条连接。
+func (c *Client) startPumps(conn *websocket.Conn) {
+	stop := make(chan struct{})
+	go c.readPump(conn, stop)
+	go c.writePump(conn, stop)
 }
 
 // SendMessage 发送消息

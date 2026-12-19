@@ -89,23 +89,26 @@ func (c *Client) tryReconnect() {
 			continue
 		}
 
-		// 重置状态
+		// 掉线期间积压的消息是按旧连接的上下文发的，不能带到新连接上
+		c.drainSend()
+
 		c.mu.Lock()
+		if c.closed {
+			// 等待重连期间调用方已经主动关闭
+			c.mu.Unlock()
+			_ = conn.Close()
+			c.reconnecting.Store(false)
+			return
+		}
 		c.conn = conn
-		c.closed = false
-		c.send = make(chan []byte, 256)
-		c.receive = make(chan *protocol.Message, 256)
-		c.done = make(chan struct{})
 		c.mu.Unlock()
 
-		// 启动读写协程
-		go c.readPump()
-		go c.writePump()
+		c.startPumps(conn)
 
 		// 发送重连请求
 		time.Sleep(100 * time.Millisecond)
 		if err := c.Reconnect(); err != nil {
-			_ = c.conn.Close()
+			_ = conn.Close()
 			continue
 		}
 
@@ -129,4 +132,15 @@ func (c *Client) GetLatency() int64 {
 // IsReconnecting 是否正在重连
 func (c *Client) IsReconnecting() bool {
 	return c.reconnecting.Load()
+}
+
+// drainSend 丢弃发送队列里尚未发出的消息
+func (c *Client) drainSend() {
+	for {
+		select {
+		case <-c.send:
+		default:
+			return
+		}
+	}
 }
