@@ -40,7 +40,7 @@ jobs:
         uses: golangci/golangci-lint-action@v9
         with:
           # 版本须与 .pre-commit-config.yaml 保持一致，避免本地与 CI 结果不一致
-          version: v2.11.1
+          version: v2.16.0
           args: --build-tags=ci
 
       - name: Run tests

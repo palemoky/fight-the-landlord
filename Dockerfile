@@ -41,8 +41,9 @@ COPY config.yaml /app/config.yaml
 # 暴露端口
 EXPOSE 1780
 
-# 注意：static 运行镜像无 shell / wget，原 HEALTHCHECK 已移除。
-# 若需容器级健康检查，请在编排层（compose/k8s）配置，或给二进制增加 -health 自检子命令。
+# static 运行镜像无 shell / wget，健康检查由二进制自带的 -health 模式完成
+HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
+    CMD ["/app/server", "-health"]
 
 # 运行服务
 CMD ["/app/server"]

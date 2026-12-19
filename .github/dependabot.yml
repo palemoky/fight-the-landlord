@@ -1,5 +1,8 @@
 # Dependabot configuration
 # https://docs.github.com/en/code-security/dependabot/dependabot-version-updates/configuration-options-for-the-dependabot.yml-file
+#
+# 每个生态的更新合并成一个 PR：各个依赖的 PR 都会改同一份 lock 文件，
+# 分开提的话合并一个就要等其余的 rebase 一轮。
 
 version: 2
 updates:
@@ -17,6 +20,29 @@ updates:
     labels:
       - "dependencies"
       - "go"
+    groups:
+      go-dependencies:
+        patterns:
+          - "*"
+
+  # DouZero 推理服务（Python / uv）
+  - package-ecosystem: "uv"
+    directory: "/douzero"
+    schedule:
+      interval: "monthly"
+      day: "monday"
+      time: "09:00"
+      timezone: "Asia/Shanghai"
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: "chore(deps)"
+    labels:
+      - "dependencies"
+      - "python"
+    groups:
+      python-dependencies:
+        patterns:
+          - "*"
 
   # GitHub Actions
   - package-ecosystem: "github-actions"
@@ -32,3 +58,7 @@ updates:
     labels:
       - "dependencies"
       - "github-actions"
+    groups:
+      github-actions:
+        patterns:
+          - "*"
