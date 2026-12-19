@@ -414,6 +414,8 @@ func renderPrompt(m model.Model, game model.GameAccessor, state *gameClient.Game
 	// Calculate remaining time
 	timerView := renderTimer(game.TimerDuration(), game.TimerStartTime())
 
+	writeConnectionNotice(&sb, m)
+
 	switch phase {
 	case model.PhaseBidding:
 		writeBidPrompt(&sb, game, state, myPlayerID, timerView)
@@ -526,4 +528,18 @@ func writePlayPrompt(sb *strings.Builder, state *gameClient.GameState, myPlayerI
 			return
 		}
 	}
+}
+
+// writeConnectionNotice 在对局界面显示断线重连的状态。
+// 系统通知只在大厅渲染，不在这里补一行的话，对局中掉线时界面看起来就像卡住了。
+func writeConnectionNotice(sb *strings.Builder, m model.Model) {
+	n := m.GetCurrentNotification()
+	if n == nil {
+		return
+	}
+	if n.Type != model.NotifyReconnecting && n.Type != model.NotifyReconnectSuccess {
+		return
+	}
+	sb.WriteString(getNotificationStyle(n.Type).Render(n.Message))
+	sb.WriteString("\n")
 }

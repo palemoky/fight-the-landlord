@@ -45,10 +45,12 @@ type Client struct {
 	OnReconnect     func()                      // 重连成功回调
 	OnLatencyUpdate func(int64)                 // 延迟更新回调
 
-	mu             sync.RWMutex
-	closed         bool
-	reconnecting   atomic.Bool
-	reconnectCount int
+	mu           sync.RWMutex
+	closed       bool
+	reconnecting atomic.Bool
+	// pendingIdentity 是重连期间新连接握手拿到的临时身份，仅在原会话无法恢复时才启用
+	pendingIdentity *protocol.ConnectedPayload
+	reconnectCount  int
 }
 
 // NewClient 创建客户端
