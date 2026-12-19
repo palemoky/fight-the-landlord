@@ -75,12 +75,20 @@ func (m *LobbyModel) SetAvailableRooms(rooms []protocol.RoomListItem) {
 	m.availableRooms = rooms
 	m.selectedRoomIdx = 0
 }
-func (m *LobbyModel) SelectedRoomIdx() int                               { return m.selectedRoomIdx }
-func (m *LobbyModel) SetSelectedRoomIdx(idx int)                         { m.selectedRoomIdx = idx }
-func (m *LobbyModel) Leaderboard() []protocol.LeaderboardEntry           { return m.leaderboard }
-func (m *LobbyModel) SetLeaderboard(entries []protocol.LeaderboardEntry) { m.leaderboard = entries }
-func (m *LobbyModel) MyStats() *protocol.StatsResultPayload              { return m.myStats }
-func (m *LobbyModel) SetMyStats(stats *protocol.StatsResultPayload)      { m.myStats = stats }
+func (m *LobbyModel) SelectedRoomIdx() int                     { return m.selectedRoomIdx }
+func (m *LobbyModel) SetSelectedRoomIdx(idx int)               { m.selectedRoomIdx = idx }
+func (m *LobbyModel) Leaderboard() []protocol.LeaderboardEntry { return m.leaderboard }
+
+// SetLeaderboard 记录服务端返回的排行榜。空榜存成非 nil 的空切片，
+// 以便界面区分"还没返回"（nil）和"返回了但没有数据"。
+func (m *LobbyModel) SetLeaderboard(entries []protocol.LeaderboardEntry) {
+	if entries == nil {
+		entries = []protocol.LeaderboardEntry{}
+	}
+	m.leaderboard = entries
+}
+func (m *LobbyModel) MyStats() *protocol.StatsResultPayload         { return m.myStats }
+func (m *LobbyModel) SetMyStats(stats *protocol.StatsResultPayload) { m.myStats = stats }
 
 func (m *LobbyModel) ChatHistory() []string { return m.chatHistory }
 func (m *LobbyModel) AddChatMessage(msg string) {

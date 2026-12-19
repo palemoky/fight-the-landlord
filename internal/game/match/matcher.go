@@ -169,10 +169,11 @@ func (m *Matcher) createMatchRoom(players []types.ClientInterface) {
 
 	for _, client := range players {
 		// 发送加入房间成功消息
+		self, all := room.PlayerInfoSnapshot(client.GetID())
 		client.SendMessage(codec.MustNewMessage(protocol.MsgRoomJoined, protocol.RoomJoinedPayload{
 			RoomCode: room.Code,
-			Player:   room.GetPlayerInfo(client.GetID()),
-			Players:  room.GetAllPlayersInfo(),
+			Player:   self,
+			Players:  all,
 		}))
 	}
 

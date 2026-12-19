@@ -13,7 +13,7 @@ import (
 // handleWebSocket 处理 WebSocket 连接
 func (s *Server) handleWebSocket(w http.ResponseWriter, r *http.Request) {
 	// 获取真实客户端IP
-	clientIP := GetClientIP(r)
+	clientIP := s.ipResolver.Resolve(r)
 
 	// 维护模式检查（最优先）
 	if s.IsMaintenanceMode() {
@@ -24,10 +24,15 @@ func (s *Server) handleWebSocket(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// 连接数限制检查
+	// 名额要占到连接断开为止；握手阶段失败则在本函数返回时归还。
+	handedOff := false
 	select {
 	case s.semaphore <- struct{}{}:
-		// 成功获取信号量，连接建立后释放
-		defer func() { <-s.semaphore }()
+		defer func() {
+			if !handedOff {
+				<-s.semaphore
+			}
+		}()
 	default:
 		log.Printf("🚫 达到最大连接数限制 (%d), IP: %s", s.maxConnections, clientIP)
 		http.Error(w, "Server Full", http.StatusServiceUnavailable)
@@ -64,6 +69,9 @@ func (s *Server) handleWebSocket(w http.ResponseWriter, r *http.Request) {
 	// 创建客户端
 	client := NewClient(s, conn)
 	client.IP = clientIP // 记录客户端 IP
+	// 连接数名额交给客户端，由 ReadPump 退出时归还
+	client.onDisconnect = func() { <-s.semaphore }
+	handedOff = true
 	s.registerClient(client)
 
 	// 创建会话
@@ -114,35 +122,66 @@ func (s *Server) registerClient(client *Client) {
 	s.clients[client.ID] = client
 }
 
-// unregisterClient 注销客户端
-func (s *Server) unregisterClient(client *Client) {
+// unregisterClient 注销客户端，返回该连接注销前是否仍是其 ID 的当前连接。
+//
+// 断线重连时新连接会接管旧连接的 ID；旧连接随后断开时不能把新连接的注册删掉，
+// 因此只在映射里登记的确实是这个连接时才删除。
+func (s *Server) unregisterClient(client *Client) bool {
 	s.clientsMu.Lock()
 	defer s.clientsMu.Unlock()
 
-	if _, ok := s.clients[client.ID]; ok {
-		delete(s.clients, client.ID)
-		log.Printf("❌ 玩家 %s (%s) 已断开", client.Name, client.ID)
+	id := client.GetID()
+	if s.clients[id] != client {
+		return false
 	}
+	delete(s.clients, id)
+	log.Printf("❌ 玩家 %s (%s) 已断开", client.GetName(), id)
+	return true
 }
 
-// Interface implementations for types.ServerContext
+// clearRateLimits 释放按客户端 ID 记录的限流状态，避免记录随连接数无限增长。
+func (s *Server) clearRateLimits(clientID string) {
+	s.messageLimiter.ClearRateLimit(clientID)
+	s.chatLimiter.ClearRateLimit(clientID)
+}
+
+// Interface implementations for types.ServerInterface
 
 func (s *Server) GetClientByID(id string) types.ClientInterface {
 	s.clientsMu.RLock()
 	defer s.clientsMu.RUnlock()
-	return s.clients[id]
-}
-
-func (s *Server) RegisterClient(id string, client types.ClientInterface) {
-	s.clientsMu.Lock()
-	defer s.clientsMu.Unlock()
-	if c, ok := client.(*Client); ok {
-		s.clients[id] = c
+	// 不能直接返回 s.clients[id]：未命中时那是一个带类型的 nil 指针，
+	// 装进接口后与 nil 比较为 false。
+	if c, ok := s.clients[id]; ok {
+		return c
 	}
+	return nil
 }
 
-func (s *Server) UnregisterClient(id string) {
+// RebindClient 让一条新连接接管已有会话的身份（断线重连）。
+//
+// 新连接放弃握手时分配的临时 ID，改用原会话的 playerID / playerName，
+// 这样房间和对局里按玩家 ID 记录的状态才能对上。若原连接尚未断开则将其关闭。
+func (s *Server) RebindClient(client types.ClientInterface, playerID, playerName string) {
+	c, ok := client.(*Client)
+	if !ok {
+		return
+	}
+
 	s.clientsMu.Lock()
-	defer s.clientsMu.Unlock()
-	delete(s.clients, id)
+	tempID := c.GetID()
+	old := s.clients[playerID]
+	if s.clients[tempID] == c {
+		delete(s.clients, tempID)
+	}
+	c.setIdentity(playerID, playerName)
+	s.clients[playerID] = c
+	s.clientsMu.Unlock()
+
+	if tempID != playerID {
+		s.clearRateLimits(tempID)
+	}
+	if old != nil && old != c {
+		old.Close()
+	}
 }

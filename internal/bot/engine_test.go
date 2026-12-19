@@ -114,3 +114,24 @@ func TestHeuristicEngine_DecidePlay_AlwaysLegal(t *testing.T) {
 		t.Errorf("跟牌 %s 无法压过上家 J", cardsToStr(got))
 	}
 }
+
+// 赢下一轮后领出新的一轮：上一手是自己出的大牌，不能因为压不过它就 pass。
+func TestHeuristicEngine_DecidePlay_LeadsAfterWinningRound(t *testing.T) {
+	t.Parallel()
+	e := NewHeuristicEngine()
+
+	gctx := GameContext{
+		Hand:        cards("K 9 7 5 3"),
+		RecentPlays: [2]PlayRecord{play("2", false), {}}, // 自己上一手出的 2，手里没有更大的
+		MustPlay:    true,
+		CanBeat:     true,
+	}
+	got := e.DecidePlay(context.Background(), "bot", gctx)
+	if got == nil {
+		t.Fatal("领出新一轮时不应 pass")
+	}
+	parsed, err := rule.ParseHand(got)
+	if err != nil || parsed.Type == rule.Invalid {
+		t.Errorf("领出的牌型非法: %s", cardsToStr(got))
+	}
+}

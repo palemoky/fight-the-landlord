@@ -13,13 +13,19 @@ import (
 )
 
 // readPump 从服务器读取消息
-func (c *Client) readPump() {
+func (c *Client) readPump(conn *websocket.Conn, stop chan struct{}) {
 	defer c.handleReadExit()
+	// 先通知同一条连接的写协程退出，再处理重连
+	defer close(stop)
 
-	c.setupPongHandler()
+	_ = conn.SetReadDeadline(time.Now().Add(pongWait))
+	conn.SetPongHandler(func(string) error {
+		_ = conn.SetReadDeadline(time.Now().Add(pongWait))
+		return nil
+	})
 
 	for {
-		_, message, err := c.conn.ReadMessage()
+		_, message, err := conn.ReadMessage()
 		if err != nil {
 			c.handleReadError(err)
 			return
@@ -40,6 +46,15 @@ func (c *Client) handleReadExit() {
 		logger.LogPanic(r)
 		log.Printf("[PANIC] readPump panic recovered: %v", r)
 	}
+
+	// 调用方主动关闭的连接不重连
+	c.mu.RLock()
+	closed := c.closed
+	c.mu.RUnlock()
+	if closed {
+		return
+	}
+
 	// 尝试重连
 	if c.ReconnectToken != "" && !c.reconnecting.Load() {
 		go c.tryReconnect()
@@ -51,14 +66,6 @@ func (c *Client) handleReadExit() {
 	}
 }
 
-func (c *Client) setupPongHandler() {
-	_ = c.conn.SetReadDeadline(time.Now().Add(pongWait))
-	c.conn.SetPongHandler(func(string) error {
-		_ = c.conn.SetReadDeadline(time.Now().Add(pongWait))
-		return nil
-	})
-}
-
 func (c *Client) handleReadError(err error) {
 	if websocket.IsUnexpectedCloseError(err, websocket.CloseGoingAway, websocket.CloseAbnormalClosure) {
 		if c.OnError != nil {
@@ -68,7 +75,10 @@ func (c *Client) handleReadError(err error) {
 }
 
 func (c *Client) processMessage(msg *protocol.Message) {
-	isReconnected := c.handleInternalMessage(msg)
+	isReconnected, swallow := c.handleInternalMessage(msg)
+	if swallow {
+		return
+	}
 
 	// 回调处理
 	if c.OnMessage != nil {
@@ -87,19 +97,41 @@ func (c *Client) processMessage(msg *protocol.Message) {
 	}
 }
 
-func (c *Client) handleInternalMessage(msg *protocol.Message) bool {
+// handleInternalMessage 处理传输层自己关心的消息。
+// isReconnected 表示重连已完成；swallow 表示该消息不应再交给上层。
+func (c *Client) handleInternalMessage(msg *protocol.Message) (isReconnected, swallow bool) {
 	switch msg.Type {
 	case protocol.MsgConnected:
 		var payload protocol.ConnectedPayload
-		if err := payloadconv.DecodePayload(msg.Type, msg.Payload, &payload); err == nil {
-			c.PlayerID = payload.PlayerID
-			c.PlayerName = payload.PlayerName
-			c.ReconnectToken = payload.ReconnectToken
+		if err := payloadconv.DecodePayload(msg.Type, msg.Payload, &payload); err != nil {
+			return false, false
 		}
+		// 重连时新连接也会先收到一份握手身份，那只是临时的：
+		// 不能覆盖原来的玩家 ID 和令牌，否则随后发出的重连请求带的就是新身份，
+		// 服务端会把它当成一个全新的玩家，房间和牌局都找不回来。
+		// 先留着，万一原会话恢复不了再改用它。
+		if c.reconnecting.Load() {
+			c.pendingIdentity = &payload
+			return false, true
+		}
+		c.PlayerID = payload.PlayerID
+		c.PlayerName = payload.PlayerName
+		c.ReconnectToken = payload.ReconnectToken
 	case protocol.MsgReconnected:
+		c.pendingIdentity = nil
 		c.reconnecting.Store(false)
 		c.reconnectCount = 0
-		return true
+		return true, false
+	case protocol.MsgError:
+		// 重连被拒（令牌过期、服务端重启等）：原会话回不去了，
+		// 改用新连接自己的身份再走一遍重连流程，服务端会把玩家送回大厅。
+		if pending := c.pendingIdentity; pending != nil && c.reconnecting.Load() {
+			c.pendingIdentity = nil
+			c.PlayerID = pending.PlayerID
+			c.PlayerName = pending.PlayerName
+			c.ReconnectToken = pending.ReconnectToken
+			_ = c.Reconnect()
+		}
 	case protocol.MsgPong:
 		var payload protocol.PongPayload
 		if err := payloadconv.DecodePayload(msg.Type, msg.Payload, &payload); err == nil {
@@ -110,11 +142,11 @@ func (c *Client) handleInternalMessage(msg *protocol.Message) bool {
 			}
 		}
 	}
-	return false
+	return false, false
 }
 
 // writePump 向服务器写入消息
-func (c *Client) writePump() {
+func (c *Client) writePump(conn *websocket.Conn, stop <-chan struct{}) {
 	ticker := time.NewTicker(pingPeriod)
 	defer func() {
 		if r := recover(); r != nil {
@@ -122,27 +154,25 @@ func (c *Client) writePump() {
 			log.Printf("[PANIC] writePump panic recovered: %v", r)
 		}
 		ticker.Stop()
-		_ = c.conn.Close()
+		_ = conn.Close()
 	}()
 
 	for {
 		select {
-		case message, ok := <-c.send:
-			_ = c.conn.SetWriteDeadline(time.Now().Add(writeWait))
-			if !ok {
-				_ = c.conn.WriteMessage(websocket.CloseMessage, []byte{})
-				return
-			}
-
-			if err := c.conn.WriteMessage(websocket.BinaryMessage, message); err != nil {
+		case message := <-c.send:
+			_ = conn.SetWriteDeadline(time.Now().Add(writeWait))
+			if err := conn.WriteMessage(websocket.BinaryMessage, message); err != nil {
 				return
 			}
 
 		case <-ticker.C:
-			_ = c.conn.SetWriteDeadline(time.Now().Add(writeWait))
-			if err := c.conn.WriteMessage(websocket.PingMessage, nil); err != nil {
+			_ = conn.SetWriteDeadline(time.Now().Add(writeWait))
+			if err := conn.WriteMessage(websocket.PingMessage, nil); err != nil {
 				return
 			}
+
+		case <-stop:
+			return
 
 		case <-c.done:
 			return

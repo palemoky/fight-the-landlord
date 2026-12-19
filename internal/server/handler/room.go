@@ -35,9 +35,10 @@ func (h *Handler) handleCreateRoom(client types.ClientInterface) {
 		return
 	}
 
+	self, _ := room.PlayerInfoSnapshot(client.GetID())
 	client.SendMessage(codec.MustNewMessage(protocol.MsgRoomCreated, protocol.RoomCreatedPayload{
 		RoomCode: room.Code,
-		Player:   room.GetPlayerInfo(client.GetID()),
+		Player:   self,
 	}))
 }
 
@@ -77,10 +78,11 @@ func (h *Handler) handleJoinRoom(client types.ClientInterface, msg *protocol.Mes
 		return
 	}
 
+	self, all := room.PlayerInfoSnapshot(client.GetID())
 	client.SendMessage(codec.MustNewMessage(protocol.MsgRoomJoined, protocol.RoomJoinedPayload{
 		RoomCode: room.Code,
-		Player:   room.GetPlayerInfo(client.GetID()),
-		Players:  room.GetAllPlayersInfo(),
+		Player:   self,
+		Players:  all,
 	}))
 }
 

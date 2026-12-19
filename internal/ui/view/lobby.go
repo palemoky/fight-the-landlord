@@ -201,6 +201,9 @@ func LeaderboardView(m model.Model) string {
 		sb.WriteString(lipgloss.PlaceHorizontal(m.Width(), lipgloss.Center, leaderboard))
 	} else {
 		noData := "正在加载排行榜..."
+		if entries != nil {
+			noData = "暂无排行数据"
+		}
 		sb.WriteString(lipgloss.PlaceHorizontal(m.Width(), lipgloss.Center, noData))
 	}
 
