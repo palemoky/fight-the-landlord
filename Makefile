@@ -31,7 +31,7 @@ test:  ## Run all tests
 ## coverage: 生成测试覆盖率报告
 coverage:  ## Generate test coverage report
 	@echo "$(BLUE)Generating coverage report...$(NC)"
-	go test -coverprofile=coverage.out ./...
+	go test -tags=ci -coverpkg=./... -coverprofile=coverage.out ./...
 	go tool cover -html=coverage.out -o coverage.html
 	@echo "$(GREEN)✓ Coverage report generated: coverage.html$(NC)"
 

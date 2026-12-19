@@ -31,6 +31,8 @@ func newTestServer(t *testing.T, mutate func(*config.Config)) (srv *Server, wsUR
 	// 测试里所有连接都来自 127.0.0.1，放宽按 IP 的连接限流
 	cfg.Security.RateLimit.MaxPerSecond = 1000
 	cfg.Security.RateLimit.MaxPerMinute = 1000
+	// 测试里的脚本玩家瞬间应答，一秒内的消息数远超真人
+	cfg.Security.MessageLimit.MaxPerSecond = 10000
 	if mutate != nil {
 		mutate(cfg)
 	}
