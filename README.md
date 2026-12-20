@@ -10,7 +10,9 @@
 [![Docker Image Size](https://img.shields.io/docker/image-size/palemoky/fight-the-landlord/latest)](https://hub.docker.com/r/palemoky/fight-the-landlord)
 [![Test](https://github.com/palemoky/fight-the-landlord/actions/workflows/test.yml/badge.svg)](https://github.com/palemoky/fight-the-landlord/actions/workflows/test.yml)
 [![Release](https://github.com/palemoky/fight-the-landlord/actions/workflows/release.yml/badge.svg)](https://github.com/palemoky/fight-the-landlord/actions/workflows/release.yml)
-[![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](https://www.gnu.org/licenses/gpl-3.0)
+[![Go Version](https://img.shields.io/github/go-mod/go-version/palemoky/fight-the-landlord)](go.mod)
+[![Latest Release](https://img.shields.io/github/v/release/palemoky/fight-the-landlord)](https://github.com/palemoky/fight-the-landlord/releases/latest)
+[![License](https://img.shields.io/github/license/palemoky/fight-the-landlord)](LICENSE)
 
 </div>
 
