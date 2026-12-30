@@ -55,7 +55,6 @@ jobs:
           push: false
           load: true
           tags: fight-the-landlord:ci
-          cache-from: type=gha
           build-args: |
             VERSION=ci
             GO_VERSION=${{ steps.go_version.outputs.version }}
@@ -73,4 +72,3 @@ jobs:
         with:
           context: ./douzero
           push: false
-          cache-from: type=gha

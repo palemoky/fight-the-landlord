@@ -21,7 +21,9 @@ jobs:
   # 构建客户端二进制文件
   build-client:
     name: Build client binaries
-    runs-on: ubuntu-latest
+    # Linux arm64 的客户端要开 CGO，无法交叉编译，放到原生 arm64 runner 上构建（公开仓库免费），其余平台都在 x64 runner 上。
+    # arm64 runner 没有 -latest 标签，版本要手动跟 ubuntu-latest（目前是 26.04）保持一致。
+    runs-on: ${{ matrix.goos == 'linux' && matrix.goarch == 'arm64' && 'ubuntu-26.04-arm' || 'ubuntu-latest' }}
     strategy:
       matrix:
         goos: [linux, darwin, windows]
@@ -31,45 +33,19 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@v7
 
-      - name: Set up QEMU
-        if: matrix.goos == 'linux' && matrix.goarch == 'arm64'
-        uses: docker/setup-qemu-action@v4
-
       - name: Set up Go
-        if: matrix.goos != 'linux' || matrix.goarch != 'arm64'
         uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
           cache: true
 
-      - name: Install Linux amd64 dependencies
-        if: matrix.goos == 'linux' && matrix.goarch == 'amd64'
+      - name: Install Linux dependencies
+        if: matrix.goos == 'linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y libasound2-dev libgl1-mesa-dev libxcursor-dev libxi-dev libxinerama-dev libxrandr-dev libxxf86vm-dev
 
-      - name: Build Linux ARM64 in Docker
-        if: matrix.goos == 'linux' && matrix.goarch == 'arm64'
-        env:
-          DEFAULT_SERVER: ${{ vars.DEFAULT_SERVER || 'localhost:1780' }}
-          VERSION: ${{ github.ref_name }}
-        run: |
-          GO_VERSION=$(grep '^go ' go.mod | awk '{print $2}')
-          docker run --rm --platform linux/arm64 \
-            -v "$PWD:/src" -w /src \
-            -e CGO_ENABLED=1 \
-            -e GIT_CEILING_DIRECTORIES=/src \
-            golang:${GO_VERSION}-trixie \
-            sh -c "
-              apt-get update && \
-              apt-get install -y libasound2-dev libgl1-mesa-dev libxcursor-dev libxi-dev libxinerama-dev libxrandr-dev libxxf86vm-dev && \
-              go build -buildvcs=false -trimpath -ldflags='-s -w -X main.version=${VERSION} -X main.defaultServer=${DEFAULT_SERVER}' \
-                -o fight-the-landlord-linux-arm64 ./cmd/client
-            "
-          sha256sum fight-the-landlord-linux-arm64 > fight-the-landlord-linux-arm64.sha256
-
-      - name: Build other platforms
-        if: matrix.goos != 'linux' || matrix.goarch != 'arm64'
+      - name: Build client
         env:
           GOOS: ${{ matrix.goos }}
           GOARCH: ${{ matrix.goarch }}
@@ -82,7 +58,7 @@ jobs:
             OUTPUT="fight-the-landlord-${GOOS}-${GOARCH}"
           fi
 
-          # Set CGO for Linux amd64
+          # Linux 客户端需要 CGO（音频、窗口库），在对应架构的 runner 上原生编译
           if [ "$GOOS" = "linux" ]; then
             export CGO_ENABLED=1
           else
@@ -179,8 +155,6 @@ jobs:
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max,compression=zstd
           provenance: true
           sbom: true
           build-args: |
@@ -195,8 +169,6 @@ jobs:
           push: true
           tags: ${{ steps.meta_douzero.outputs.tags }}
           labels: ${{ steps.meta_douzero.outputs.labels }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max,compression=zstd
           provenance: true
           sbom: true
 
