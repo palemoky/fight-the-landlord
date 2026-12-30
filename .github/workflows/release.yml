@@ -37,7 +37,9 @@ jobs:
         uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
-          cache: true
+          # 发版在 tag 下运行，这里写的缓存只有同一个 tag 能读，新 tag 永远用不到。
+          # setup-go 默认开启缓存，所以要显式关闭，删掉这一行不起作用。
+          cache: false
 
       - name: Install Linux dependencies
         if: matrix.goos == 'linux'
