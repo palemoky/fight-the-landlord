@@ -21,8 +21,9 @@ jobs:
   # 构建客户端二进制文件
   build-client:
     name: Build client binaries
-    # Linux arm64 的客户端要开 CGO，无法交叉编译，放到原生 arm64 runner 上构建（公开仓库免费），其余平台都在 x64 runner 上
-    runs-on: ${{ matrix.goos == 'linux' && matrix.goarch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}
+    # Linux arm64 的客户端要开 CGO，无法交叉编译，放到原生 arm64 runner 上构建（公开仓库免费），其余平台都在 x64 runner 上。
+    # arm64 runner 没有 -latest 标签，版本要手动跟 ubuntu-latest（目前是 26.04）保持一致。
+    runs-on: ${{ matrix.goos == 'linux' && matrix.goarch == 'arm64' && 'ubuntu-26.04-arm' || 'ubuntu-latest' }}
     strategy:
       matrix:
         goos: [linux, darwin, windows]
