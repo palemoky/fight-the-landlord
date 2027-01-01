@@ -37,7 +37,7 @@ jobs:
           restore-keys: ${{ runner.os }}-go-
 
       - name: Run golangci-lint
-        uses: golangci/golangci-lint-action@v9
+        uses: golangci/golangci-lint-action@v10
         with:
           # 版本须与 .pre-commit-config.yaml 保持一致，避免本地与 CI 结果不一致
           version: v2.16.0
