@@ -1,5 +1,5 @@
 # 构建阶段：装依赖并下载模型
-FROM python:3.14-slim AS builder
+FROM python:3.15-slim AS builder
 
 WORKDIR /app
 
@@ -20,7 +20,7 @@ RUN mkdir -p models && \
     python -c "import urllib.request; base='${HF_BASE}'; [urllib.request.urlretrieve(f'{base}/{p}.onnx', f'models/{p}.onnx') for p in ('landlord','landlord_down','landlord_up')]"
 
 # 运行阶段
-FROM python:3.14-slim
+FROM python:3.15-slim
 
 # 以非 root 用户运行
 RUN useradd --system --uid 10001 --no-create-home douzero
